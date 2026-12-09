@@ -7823,6 +7823,51 @@ const until = async (what, ms, check) => {
   }
   ok("#2639: e2e refuses unsafe or unmarked E2E_WORK folders and writes its marker when creating work");
 }
+
+// Batch link picker: popup toggles batch-mode per tab; page sends collected links deduplicated
+// and filtered to Link Grabber with the page's referrer and cookies, then clears batch-mode.
+{
+  const { api, calls, listeners } = fakeApi({ firefox: false });
+  load(api, false);
+  await settle();
+  const askPopup = (m) =>
+    new Promise((resolve) =>
+      listeners.message(m, { id: api.runtime.id, url: api.runtime.getURL("popup.html") }, resolve),
+    );
+  const askPage = (m, tabId = 7) =>
+    new Promise((resolve) =>
+      listeners.message(m, { id: api.runtime.id, tab: { id: tabId, url: "https://lms.test/course/1", incognito: false }, url: "https://lms.test/course/1" }, resolve),
+    );
+
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(await askPopup({ type: "batch-mode", tab: 7 })), { ok: true, active: false });
+  assert.deepEqual(plain(await askPopup({ type: "batch-mode", tab: 7, active: true })), { ok: true, active: true });
+  assert.deepEqual(plain(await askPage({ type: "batch-mode-get" }, 7)), { active: true });
+
+  const emptyReply = await askPage({ type: "batch-send", links: ["javascript:void(0)", "mailto:a@b.test"] }, 7);
+  assert.deepEqual(plain(emptyReply), { ok: false, why: "empty" });
+  assert.equal(natives(calls).length, 0);
+
+  const sendReply = await askPage(
+    {
+      type: "batch-send",
+      links: [
+        "https://lms.test/files/lec1.pdf",
+        "https://lms.test/files/lec1.pdf",
+        "https://lms.test/Download.aspx?id=2",
+        "javascript:void(0)",
+      ],
+    },
+    7,
+  );
+  assert.equal(sendReply.ok, true);
+  const [batchMsg] = natives(calls);
+  assert.deepEqual(plain(batchMsg.links), ["https://lms.test/files/lec1.pdf", "https://lms.test/Download.aspx?id=2"]);
+  assert.equal(batchMsg.referrer, "https://lms.test/course/1");
+  assert.equal(batchMsg.cookies, "sid=1");
+  assert.deepEqual(plain(await askPage({ type: "batch-mode-get" }, 7)), { active: false });
+  ok("batch link picker: popup toggle, deduplicated filtered batch-send with cookies, and auto-reset");
+}
 assert.deepEqual(complaints, [], "nothing written to the console as an error or warning");
 
 console.log(`extension: ${passed} checks passed`);

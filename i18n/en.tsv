@@ -8646,6 +8646,9 @@ column	Transfer rate	Transfer rate
 #. column title: what a torrent sends to peers, bytes per second
 column	Upload speed	Upload speed
 #. text in the browser extension
+#. label in the floating batch picker bar on a web page when 1 link is selected
+extension	1 link selected	1 link selected
+#. text in the browser extension
 #. in the menu under the download button over a video: the page is a list of videos (a playlist), whose videos are chosen in the app's window; keep the name Mister Download Manager as it is
 extension	A list of videos: choose them in Mister Download Manager	A list of videos: choose them in Mister Download Manager
 #. text in the browser extension
@@ -8709,6 +8712,7 @@ extension	Cancel	Cancel
 #. in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) when the other Mister Download Manager (a server) doesn't answer; Settings, Send downloads to and Open it are the names of a tab, a section and a button of the popup
 extension	Check that it's running, and that this browser accepts its certificate (Settings → Send downloads to → Open it).	Check that it's running, and that this browser accepts its certificate (Settings → Send downloads to → Open it).
 #. text in the browser extension
+#. button in the floating batch picker bar to clear the selected links and close the bar; short
 #. button of the question in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): takes the finished downloads off the list; verb
 extension	Clear	Clear
 #. text in the browser extension
@@ -8717,6 +8721,12 @@ extension	Clear finished	Clear finished
 #. text in the browser extension
 #. title of the question in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) before the finished downloads are taken off the list
 extension	Clear finished downloads?	Clear finished downloads?
+#. text in the browser extension
+#. subtext under the batch link picker switch in the toolbar button's popup
+extension	Click links on this page (or Shift+Click anytime) to send them to Link grabber.	Click links on this page (or Shift+Click anytime) to send them to Link grabber.
+#. text in the browser extension
+#. label in the floating batch picker bar on a web page when batch select mode is active and no link is selected yet
+extension	Click links to select	Click links to select
 #. text in the browser extension
 #. label before the row of chips (All, AV1, VP9, H.264...) that filters the list of video qualities by the picture's codec in the menu of the download button over a video; short
 extension	Codec	Codec
@@ -8770,6 +8780,9 @@ extension	Download a part from here...	Download a part from here...
 #. text in the browser extension
 #. command in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): downloads the file again from the start
 extension	Download again	Download again
+#. text in the browser extension
+#. primary button in the floating batch picker bar to send all selected links to Link grabber; short
+extension	Download All	Download All
 #. text in the browser extension
 #. command in the browser's right-click menu on a page: download the links of the whole page; keep the name Mister Download Manager as it is
 extension	Download all links with Mister Download Manager	Download all links with Mister Download Manager
@@ -9131,6 +9144,9 @@ extension	Running	Running
 #. placeholder of the search box in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads); it finds downloads by their name or address
 extension	Search downloads	Search downloads
 #. text in the browser extension
+#. switch in the toolbar button's popup (This page tab): turns on batch link picking on the current page
+extension	Select links to download together	Select links to download together
+#. text in the browser extension
 #. switch in the toolbar button's popup: on, the app downloads through the same proxy the browser uses (one a VPN or proxy extension sets); the browser then asks once to allow reading it
 extension	Send downloads through this browser's proxy or VPN extension	Send downloads through this browser's proxy or VPN extension
 #. text in the browser extension
@@ -9146,6 +9162,9 @@ extension	Sending to MDM...	Sending to MDM...
 #. text in the browser extension
 #. under the extension's name in the toolbar button's popup: downloads go to another Mister Download Manager, a server, at this address; short
 extension	Sending to {server}	Sending to {server}
+#. text in the browser extension
+#. button label in the floating batch picker bar while sending the selected links to the app
+extension	Sending…	Sending…
 #. text in the browser extension
 #. shown in the This page tab of the toolbar button's popup after the pictures were sent to the app's Link grabber window
 extension	Sent to Link grabber: tick the ones to download there.	Sent to Link grabber: tick the ones to download there.
@@ -9313,6 +9332,9 @@ extension	Wrong code.	Wrong code.
 #. tooltip of the number on the Downloads tab in the toolbar button's popup: how many downloads are running
 #. {count} = a number (keep the braces as they are)
 extension	{count} downloading now	{count} downloading now
+#. text in the browser extension
+#. label in the floating batch picker bar on a web page when 2 or more links are selected
+extension	{COUNT} links selected	{COUNT} links selected
 #. text in the browser extension
 #. a running download's line in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): how much has come of its size
 #. {size} = a file size such as "4.2 MB" (keep the braces as they are)

@@ -149,6 +149,7 @@ async function show() {
   }
   $("page-none").hidden = Boolean(site);
   await showExcluded(site, s.connected);
+  await showBatch(site ? tab : null, s.connected);
   if (site) await showMedia(tab, s.connected);
   showImages(site ? tab : null, s.connected);
 }
@@ -183,6 +184,25 @@ async function showExcluded(site, connected) {
     const r = await ask({ type: on ? "exclude-site" : "include-site", host: site });
     sw.disabled = false;
     said(r.ok ? on : !on, true);
+  };
+}
+
+// Batch link picker mode: click links on this page to collect them for Link Grabber.
+async function showBatch(tab, connected) {
+  const box = $("batch-box");
+  const sw = $("batch-select");
+  if (!box || !sw) return;
+  box.hidden = !tab || !connected;
+  if (box.hidden) return;
+  const r = await ask({ type: "batch-mode", tab: tab.id });
+  sw.checked = Boolean(r && r.active);
+  sw.onchange = async () => {
+    const active = sw.checked;
+    sw.disabled = true;
+    const res = await ask({ type: "batch-mode", tab: tab.id, active });
+    sw.disabled = false;
+    sw.checked = Boolean(res && res.active);
+    if (sw.checked) window.close();
   };
 }
 

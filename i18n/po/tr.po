@@ -14602,6 +14602,12 @@ msgid "Upload speed"
 msgstr "Gönderme hızı"
 
 #. text in the browser extension
+#. label in the floating batch picker bar on a web page when 1 link is selected
+msgctxt "extension"
+msgid "1 link selected"
+msgstr ""
+
+#. text in the browser extension
 #. in the menu under the download button over a video: the page is a list of videos (a playlist), whose videos are chosen in the app's window; keep the name Mister Download Manager as it is
 msgctxt "extension"
 msgid "A list of videos: choose them in Mister Download Manager"
@@ -14725,6 +14731,7 @@ msgid "Check that it's running, and that this browser accepts its certificate (S
 msgstr "Çalıştığını ve bu tarayıcının sertifikasını kabul ettiğini doğrulayın (Ayarlar → İndirmeleri şuraya gönder → Aç)."
 
 #. text in the browser extension
+#. button in the floating batch picker bar to clear the selected links and close the bar; short
 #. button of the question in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): takes the finished downloads off the list; verb
 msgctxt "extension"
 msgid "Clear"
@@ -14741,6 +14748,18 @@ msgstr "Tamamlananları temizle"
 msgctxt "extension"
 msgid "Clear finished downloads?"
 msgstr "Tamamlanan indirmeler temizlensin mi?"
+
+#. text in the browser extension
+#. subtext under the batch link picker switch in the toolbar button's popup
+msgctxt "extension"
+msgid "Click links on this page (or Shift+Click anytime) to send them to Link grabber."
+msgstr ""
+
+#. text in the browser extension
+#. label in the floating batch picker bar on a web page when batch select mode is active and no link is selected yet
+msgctxt "extension"
+msgid "Click links to select"
+msgstr ""
 
 #. text in the browser extension
 #. label before the row of chips (All, AV1, VP9, H.264...) that filters the list of video qualities by the picture's codec in the menu of the download button over a video; short
@@ -14842,6 +14861,12 @@ msgstr "Buradan bir bölüm indir..."
 msgctxt "extension"
 msgid "Download again"
 msgstr "Tekrar indir"
+
+#. text in the browser extension
+#. primary button in the floating batch picker bar to send all selected links to Link grabber; short
+msgctxt "extension"
+msgid "Download All"
+msgstr ""
 
 #. text in the browser extension
 #. command in the browser's right-click menu on a page: download the links of the whole page; keep the name Mister Download Manager as it is
@@ -15552,6 +15577,12 @@ msgid "Search downloads"
 msgstr "İndirmeleri ara"
 
 #. text in the browser extension
+#. switch in the toolbar button's popup (This page tab): turns on batch link picking on the current page
+msgctxt "extension"
+msgid "Select links to download together"
+msgstr ""
+
+#. text in the browser extension
 #. switch in the toolbar button's popup: on, the app downloads through the same proxy the browser uses (one a VPN or proxy extension sets); the browser then asks once to allow reading it
 msgctxt "extension"
 msgid "Send downloads through this browser's proxy or VPN extension"
@@ -15581,6 +15612,12 @@ msgstr "MDM'ye gönderiliyor..."
 msgctxt "extension"
 msgid "Sending to {server}"
 msgstr "{server} adresine gönderiliyor"
+
+#. text in the browser extension
+#. button label in the floating batch picker bar while sending the selected links to the app
+msgctxt "extension"
+msgid "Sending…"
+msgstr ""
 
 #. text in the browser extension
 #. shown in the This page tab of the toolbar button's popup after the pictures were sent to the app's Link grabber window
@@ -15907,6 +15944,12 @@ msgstr "Yanlış kod."
 msgctxt "extension"
 msgid "{count} downloading now"
 msgstr "{count} indirme şu anda indiriliyor"
+
+#. text in the browser extension
+#. label in the floating batch picker bar on a web page when 2 or more links are selected
+msgctxt "extension"
+msgid "{COUNT} links selected"
+msgstr ""
 
 #. text in the browser extension
 #. a running download's line in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): how much has come of its size

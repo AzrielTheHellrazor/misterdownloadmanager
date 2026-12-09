@@ -1560,9 +1560,11 @@ if (ext.webRequest && ext.webRequest.onResponseStarted) {
     ["responseHeaders"],
   );
 }
+const batchPickTabs = new Set();
 ext.tabs.onRemoved.addListener((id) => {
   tabFullscreen.delete(id);
   googleBack.then(() => googleAccounts.delete(id) && keepGoogleAccounts());
+  batchPickTabs.delete(id);
   mediaBack.then(() => media.delete(id) && keepMedia());
 });
 // Another page in the tab: what the last one loaded goes (not for a move within the page, #part).
@@ -1573,6 +1575,7 @@ ext.tabs.onUpdated.addListener((id, change) => {
     const tab = media.get(id);
     if (tab && tab.page === page) return;
     tabFullscreen.delete(id);
+    batchPickTabs.delete(id);
     // #1092: the files a player fetched in ranges stay while the tab stays on the site: a feed
     // moves to another address as it shows its first video (Douyin's goes from /jingxuan to
     // /?recommend=1), after its player fetched it. Offered only for a video of their length.
@@ -4563,6 +4566,30 @@ async function pageMessage(m, sender) {
     return { ok: Boolean(reply.ok) };
   }
   if (m.type === "options") return { ok: Boolean((await native({ openOptions: true })).ok) };
+  // Batch link picker: send user-collected links from a page to Link Grabber with page context.
+  if (m.type === "batch-send" && Array.isArray(m.links)) {
+    const seen = new Set();
+    const links = [];
+    for (const u of m.links) {
+      if (typeof u === "string" && /^(https?|ftps?|ftpes):/i.test(u) && !seen.has(u)) {
+        seen.add(u);
+        links.push(u);
+      }
+    }
+    if (!links.length) return { ok: false, why: "empty" };
+    const incognito = Boolean(tab.incognito);
+    const storeId = tab.cookieStoreId;
+    const cookies = (await remoteTarget()) ? "" : await cookieHeader(page || "", { incognito, storeId });
+    const reply = await download("links", { links, referrer: page || "", cookies, private: incognito });
+    batchPickTabs.delete(tab.id);
+    if (!reply.notice && (!reply.ok || reply.left)) explain(reply.ok ? "too-large" : reply.why);
+    return { ok: Boolean(reply.ok), why: reply.why };
+  }
+  if (m.type === "batch-mode-get") return { active: batchPickTabs.has(tab.id) };
+  if (m.type === "batch-mode-off") {
+    batchPickTabs.delete(tab.id);
+    return { ok: true };
+  }
   return { ok: false };
 }
 
@@ -4631,6 +4658,17 @@ async function popupMessage(m) {
   // grabber.
   if (m.type === "images" && Number.isInteger(m.tab)) return tabImages(m.tab);
   if (m.type === "images-send" && Number.isInteger(m.tab) && Array.isArray(m.links)) return sendImages(m.tab, m.links);
+  // Batch link picker mode toggle for a tab (popup <-> page.js).
+  if (m.type === "batch-mode" && Number.isInteger(m.tab)) {
+    if (typeof m.active === "boolean") {
+      if (m.active) batchPickTabs.add(m.tab);
+      else batchPickTabs.delete(m.tab);
+      if (ext.tabs?.sendMessage) {
+        ext.tabs.sendMessage(m.tab, { type: "batch-mode", active: m.active }).catch(() => {});
+      }
+    }
+    return { ok: true, active: batchPickTabs.has(m.tab) };
+  }
   return { ok: false };
 }
 

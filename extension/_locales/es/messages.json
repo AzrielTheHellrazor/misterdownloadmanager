@@ -932,5 +932,35 @@
   },
   "video_sub_none": {
     "message": "Ninguno"
+  },
+  "popup_batch_select": {
+    "message": "Select links to download together"
+  },
+  "popup_batch_select_sub": {
+    "message": "Click links on this page (or Shift+Click anytime) to send them to Link grabber."
+  },
+  "batch_bar_empty": {
+    "message": "Click links to select"
+  },
+  "batch_bar_one": {
+    "message": "1 link selected"
+  },
+  "batch_bar_many": {
+    "message": "$COUNT$ links selected",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "batch_bar_download": {
+    "message": "Download All"
+  },
+  "batch_bar_sending": {
+    "message": "Sending…"
+  },
+  "batch_bar_clear": {
+    "message": "Clear"
   }
 }

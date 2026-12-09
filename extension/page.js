@@ -104,6 +104,215 @@
     return a && /^https?:/i.test(a.href) ? a : null;
   };
 
+  // A downloadable link (http/https/ftp/ftps/ftpes) for the batch picker, else null.
+  const batchLinkOf = (e) => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return null;
+    if (barHost && (barHost === e.target || (typeof e.composedPath === "function" && e.composedPath().includes(barHost)))) {
+      return null;
+    }
+    const a = e.target.closest("a[href]");
+    return a && /^(https?|ftps?|ftpes):/i.test(a.href) ? a : null;
+  };
+
+  // ---- batch link picker (Shift+Click or popup Batch Select toggle) -------------------------
+
+  const msg = (key, fallback, ...subs) => {
+    try {
+      const s = ext.i18n?.getMessage?.(key, subs);
+      if (s) return s;
+    } catch {
+      // Fallback text when i18n is unavailable.
+    }
+    return fallback;
+  };
+
+  let batchMode = false;
+  let sendingBatch = false;
+  const picked = new Map(); // url -> Set<Element>
+  const savedStyles = new WeakMap();
+  let barHost = null;
+  let barCount = null;
+  let barDownload = null;
+  let barClear = null;
+
+  const markEl = (el) => {
+    if (!el || !el.style) return;
+    if (!savedStyles.has(el)) {
+      savedStyles.set(el, {
+        outline: el.style.outline,
+        outlineOffset: el.style.outlineOffset,
+        borderRadius: el.style.borderRadius,
+        backgroundColor: el.style.backgroundColor,
+      });
+    }
+    el.style.outline = "2px solid #2563eb";
+    el.style.outlineOffset = "2px";
+    el.style.borderRadius = "3px";
+    el.style.backgroundColor = "rgba(37, 99, 235, 0.14)";
+  };
+
+  const unmarkEl = (el) => {
+    if (!el || !el.style) return;
+    const prev = savedStyles.get(el);
+    if (!prev) return;
+    el.style.outline = prev.outline;
+    el.style.outlineOffset = prev.outlineOffset;
+    el.style.borderRadius = prev.borderRadius;
+    el.style.backgroundColor = prev.backgroundColor;
+    savedStyles.delete(el);
+  };
+
+  const removeBar = () => {
+    if (barHost && barHost.parentNode) barHost.parentNode.removeChild(barHost);
+    barHost = null;
+    barCount = null;
+    barDownload = null;
+    barClear = null;
+  };
+
+  const clearBatch = (notify = true) => {
+    for (const els of picked.values()) {
+      for (const el of els) unmarkEl(el);
+    }
+    picked.clear();
+    sendingBatch = false;
+    const wasMode = batchMode;
+    batchMode = false;
+    removeBar();
+    if (notify && wasMode) tell({ type: "batch-mode-off" });
+  };
+
+  const sendBatch = () => {
+    if (sendingBatch || picked.size === 0) return;
+    sendingBatch = true;
+    renderBar();
+    tell({ type: "batch-send", links: [...picked.keys()] }).then((reply) => {
+      sendingBatch = false;
+      if (reply && reply.ok) {
+        clearBatch(false);
+      } else {
+        renderBar();
+      }
+    });
+  };
+
+  const ensureBar = () => {
+    if (barHost || typeof document === "undefined" || !document.documentElement) return;
+    barHost = document.createElement("div");
+    barHost.setAttribute("data-mdm-batch-bar", "");
+    barHost.style.cssText = "position:fixed;right:20px;bottom:20px;z-index:2147483647;all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483647;";
+    const root = barHost.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; position: fixed; right: 20px; bottom: 20px; z-index: 2147483647; }
+      .bar {
+        display: flex; align-items: center; gap: 10px;
+        padding: 8px 10px 8px 14px;
+        border-radius: 10px;
+        background: #111318; color: #ececee;
+        border: 1px solid rgba(255,255,255,0.14);
+        box-shadow: 0 10px 28px rgba(0,0,0,0.42);
+        font: 500 13px/1.2 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        user-select: none;
+      }
+      @media (prefers-color-scheme: light) {
+        .bar {
+          background: #ffffff; color: #18181b;
+          border: 1px solid rgba(0,0,0,0.12);
+          box-shadow: 0 10px 28px rgba(0,0,0,0.16);
+        }
+        .btn.clear { color: #52525b; border-color: rgba(0,0,0,0.14); }
+        .btn.clear:hover { background: rgba(0,0,0,0.06); color: #18181b; }
+      }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #2563eb; flex: 0 0 auto; }
+      .count { white-space: nowrap; }
+      .btn {
+        appearance: none; border: 1px solid transparent; border-radius: 7px;
+        padding: 6px 12px; font: inherit; font-weight: 600; cursor: pointer;
+        transition: opacity 0.12s ease, background-color 0.12s ease;
+      }
+      .btn.dl { background: #2563eb; color: #ffffff; }
+      .btn.dl:hover:not(:disabled) { background: #1d4ed8; }
+      .btn.dl:disabled { opacity: 0.45; cursor: default; }
+      .btn.clear { background: transparent; color: #a1a1aa; border-color: rgba(255,255,255,0.16); }
+      .btn.clear:hover { background: rgba(255,255,255,0.08); color: #ececee; }
+    `;
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.setAttribute("role", "region");
+    bar.setAttribute("aria-live", "polite");
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    barCount = document.createElement("span");
+    barCount.className = "count";
+    barDownload = document.createElement("button");
+    barDownload.type = "button";
+    barDownload.className = "btn dl";
+    barDownload.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      sendBatch();
+    });
+    barClear = document.createElement("button");
+    barClear.type = "button";
+    barClear.className = "btn clear";
+    barClear.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearBatch(true);
+    });
+    bar.append(dot, barCount, barDownload, barClear);
+    root.append(style, bar);
+    document.documentElement.appendChild(barHost);
+  };
+
+  const renderBar = () => {
+    if (!batchMode && picked.size === 0) {
+      removeBar();
+      return;
+    }
+    ensureBar();
+    if (!barHost) return;
+    const n = picked.size;
+    barCount.textContent =
+      n === 0
+        ? msg("batch_bar_empty", "Click links to select")
+        : n === 1
+          ? msg("batch_bar_one", "1 link selected")
+          : msg("batch_bar_many", `${n} links selected`, String(n));
+    barDownload.textContent = sendingBatch
+      ? msg("batch_bar_sending", "Sending…")
+      : msg("batch_bar_download", "Download All");
+    barDownload.disabled = sendingBatch || n === 0;
+    barClear.textContent = msg("batch_bar_clear", "Clear");
+    barClear.disabled = sendingBatch;
+  };
+
+  const togglePick = (a) => {
+    const url = a.href;
+    const existing = picked.get(url);
+    if (existing) {
+      for (const el of existing) unmarkEl(el);
+      picked.delete(url);
+    } else {
+      picked.set(url, new Set([a]));
+      markEl(a);
+    }
+    renderBar();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Escape" && (batchMode || picked.size > 0)) {
+      clearBatch(true);
+    }
+  };
+
+  const onMessage = (m) => {
+    if (!m || m.type !== "batch-mode") return;
+    batchMode = Boolean(m.active);
+    renderBar();
+  };
+
   // A magnet link a person's click is on, else null.
   const magnetOf = (e) => {
     if (!e.isTrusted || !(e.target instanceof Element)) return null;
@@ -151,6 +360,16 @@
   };
 
   const note = (e) => {
+    // Batch link picker: Shift+Click on any downloadable link, or plain click while Batch Select mode is active.
+    if (e.type === "click" && e.button === 0 && !e.altKey && !e.ctrlKey && !e.metaKey && (e.shiftKey || batchMode)) {
+      const ba = batchLinkOf(e);
+      if (ba) {
+        e.preventDefault();
+        if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+        togglePick(ba);
+        return;
+      }
+    }
     const a = linkOf(e);
     if (!a) return;
     if (e.altKey) {
@@ -166,17 +385,22 @@
   addEventListener("pointerdown", press, true);
   addEventListener("click", note, true);
   addEventListener("auxclick", note, true);
+  addEventListener("keydown", onKeyDown, true);
   // After the page's own listeners on the link and its document: a click bubbles to the window
   // last.
   addEventListener("click", follow, false);
+  if (ext.runtime?.onMessage?.addListener) ext.runtime.onMessage.addListener(onMessage);
   globalThis.__mdmPage = {
     alive: () => Boolean(ext.runtime?.id),
     stop: () => {
       removeEventListener("pointerdown", press, true);
       removeEventListener("click", note, true);
       removeEventListener("auxclick", note, true);
+      removeEventListener("keydown", onKeyDown, true);
       removeEventListener("click", follow, false);
       ext.storage.onChanged.removeListener(onStorage);
+      if (ext.runtime?.onMessage?.removeListener) ext.runtime.onMessage.removeListener(onMessage);
+      clearBatch(false);
     },
   };
 })();

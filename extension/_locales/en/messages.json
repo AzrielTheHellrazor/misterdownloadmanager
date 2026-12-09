@@ -213,6 +213,44 @@
     "message": "Hold Alt while clicking a link to let the browser download it.",
     "description": "hint in the toolbar button's popup; Alt is the keyboard key"
   },
+  "popup_batch_select": {
+    "message": "Select links to download together",
+    "description": "switch in the toolbar button's popup (This page tab): turns on batch link picking on the current page"
+  },
+  "popup_batch_select_sub": {
+    "message": "Click links on this page (or Shift+Click anytime) to send them to Link grabber.",
+    "description": "subtext under the batch link picker switch in the toolbar button's popup"
+  },
+  "batch_bar_empty": {
+    "message": "Click links to select",
+    "description": "label in the floating batch picker bar on a web page when batch select mode is active and no link is selected yet"
+  },
+  "batch_bar_one": {
+    "message": "1 link selected",
+    "description": "label in the floating batch picker bar on a web page when 1 link is selected"
+  },
+  "batch_bar_many": {
+    "message": "$COUNT$ links selected",
+    "description": "label in the floating batch picker bar on a web page when 2 or more links are selected",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "batch_bar_download": {
+    "message": "Download All",
+    "description": "primary button in the floating batch picker bar to send all selected links to Link grabber; short"
+  },
+  "batch_bar_sending": {
+    "message": "Sending…",
+    "description": "button label in the floating batch picker bar while sending the selected links to the app"
+  },
+  "batch_bar_clear": {
+    "message": "Clear",
+    "description": "button in the floating batch picker bar to clear the selected links and close the bar; short"
+  },
   "popup_media": {
     "message": "Media on this page",
     "description": "heading in the toolbar button's popup over the list of the videos, sounds and streams the current web page has loaded"
