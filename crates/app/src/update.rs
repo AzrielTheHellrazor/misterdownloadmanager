@@ -282,19 +282,26 @@ fn apply(install: Install, file: &Path, cancelled: &AtomicBool) -> Result<Next, 
             let name = bundle.file_name().ok_or("no app name")?.to_owned();
             let staged = bundle.with_extension("app.new");
             let _ = std::fs::remove_dir_all(&staged);
-            let copied = run(Command::new("ditto").arg(mount.join(&name)).arg(&staged));
+            let copied = run(Command::new("ditto")
+                .arg("--noqtn")
+                .arg(mount.join(&name))
+                .arg(&staged));
             run(Command::new("hdiutil").arg("detach").arg(&mount));
             if !copied {
                 return Err("couldn't copy the new app".into());
+            }
+            if cancelled.load(Ordering::Acquire) {
+                let _ = std::fs::remove_dir_all(&staged);
+                return Err("cancelled".into());
             }
             // The running app is renamed aside (removed on the next start), the new one takes
             // its place.
             let old = bundle.with_extension("app.old");
             let _ = std::fs::remove_dir_all(&old);
             std::fs::rename(&bundle, &old).map_err(|e| e.to_string())?;
-            std::fs::rename(&staged, &bundle).map_err(|e| e.to_string())?;
-            if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled".into());
+            if let Err(e) = std::fs::rename(&staged, &bundle) {
+                let _ = std::fs::rename(&old, &bundle);
+                return Err(e.to_string());
             }
             let mut cmd = Command::new("open");
             cmd.arg("-n").arg(&bundle).args(["--args", UPDATED]);
