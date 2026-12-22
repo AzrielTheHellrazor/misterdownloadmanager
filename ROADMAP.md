@@ -3892,6 +3892,9 @@ These ship in the next version.
   ([#3601](https://github.com/anefzaoui/misterdownloadmanager/issues/3601))
 - ✅ Browser add-on: signing in works again on forums that send their form into a hidden frame
   ([#3638](https://github.com/anefzaoui/misterdownloadmanager/issues/3638))
+- ✅ macOS: **Update now** no longer leaves Applications without the app: the new version takes the
+  old one's place in one step, and the old one comes back if it can't
+  ([#3651](https://github.com/anefzaoui/misterdownloadmanager/issues/3651))
 
 ## Being worked on
 
