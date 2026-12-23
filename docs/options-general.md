@@ -61,7 +61,7 @@ Untick it and nothing new is counted. MDM then asks whether to delete the statis
 
 **Minimize to the notification area** makes Minimize hide the main window, and a download's progress window, in the notification area (the system tray); downloads go on. On by default. Where the tray has no icon, the main window minimizes to the taskbar instead.
 
-It is greyed where no tray shows MDM's icon (some Linux desktops). In a Wayland session the main window stays minimized in the dock, since Wayland can't hide a window.
+It is greyed where no tray shows MDM's icon (some Linux desktops). In a Wayland window (**View → Window system**) Minimize is the desktop's: the main window goes to its dock or taskbar, where it has one.
 
 ## Keep downloading after closing the window {#close-to-tray}
 
@@ -112,7 +112,7 @@ Unticked, the crash report window offers **Send automatically** beside **Send ma
 
 ## Check that the browser reaches MDM {#test-browser-integration}
 
-**Test browser integration...** checks, in order, what stands between a browser and MDM: that browser integration is on, that this is the installed copy, that the browsers can find MDM's helper program, and which browsers' extension has connected (with its version). A check that fails says why, and **How to fix it** opens its section in [The browser and MDM aren't connected](browser-help.md). When something is missing, **Set it up** puts it back.
+**Test browser integration...** checks, in order, what stands between a browser and MDM: that browser integration is on, that this is the installed copy, that the browsers can find MDM's helper program, on Windows that Chrome and Edge can start it (MDM starts it once the way they do), and which browsers' extension has connected (with its version). A check that fails says why, and **How to fix it** opens its section in [The browser and MDM aren't connected](browser-help.md). When something is missing, **Set it up** puts it back.
 
 Use it when a click on a download link in the browser doesn't reach MDM.
 

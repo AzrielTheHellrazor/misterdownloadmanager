@@ -9,6 +9,7 @@
 # its yt-dlp downloading a video from the lab server's HLS, its picture and sound merged into an
 # MP4 and its sound made an MP3 by the APK's own ffmpeg (tools/ffmpeg/build.sh, #2349), checked
 # with the host's ffprobe.
+# The full edition then updates itself to a newer build from a test server (update-steps.sh).
 # Each edition's first start, freshly installed, opens the phone's own Welcome page, never the
 # desktop's setup window; neither edition crashes. Screenshots, the notifications and the app's
 # log go to $OUT.
@@ -40,6 +41,8 @@ PKG=com.misterdownloadmanager.android.debug
 [ "$RELEASE" = 1 ] && PKG=com.misterdownloadmanager.android
 # Every adb call bounded, `wait_for`, MDM's transfer job.
 . "$(dirname "$0")/device.sh"
+# The full edition's update to a newer build.
+. "$(dirname "$0")/update-steps.sh"
 # The app's own storage (getFilesDir()/mdm: the list, the settings, the logs, ipc.json).
 APPDATA=/data/user/0/$PKG/files/mdm
 ACTIVITY=com.misterdownloadmanager.android.MainActivity
@@ -87,6 +90,7 @@ as_app() {
 # passed, and a black screen 15 s after the start, the download never asked for.
 keep_evidence() {
   local status=$?
+  update_server_stop
   [ "$status" -eq 0 ] && return 0
   set +e
   echo "== the test failed (exit $status): keeping the evidence in $OUT/failed-*"
@@ -679,6 +683,110 @@ fi
 adb shell am start -n "$PKG/$ACTIVITY"
 sleep 2
 
+# A download another app hands over (#2173, HandedDownload.kt, crates/app/src/android/handed.rs): a
+# browser whose download app is MDM starts it with the file's address and what it knows of the
+# request. Add a link's sheet opens, filled in; nothing starts, and nothing is in the list, before
+# Start download.
+echo "== a browser's downloads handed to MDM: listed where browsers look, and nowhere else"
+# Android's whole answer to each question is in handed-listed.txt. `offers <what> <MDM's activity, or
+# nothing> <the question>`: the activities of MDM's in it are exactly that. For a web address with no
+# type Android names the default browser alone (here Chrome), unless it is asked for every browser
+# (131072, MATCH_ALL); a tapped link is asked about with 65536 (MATCH_DEFAULT_ONLY).
+: > "$OUT/handed-listed.txt"
+offers() {
+  local what=$1 want=$2 answer got
+  shift 2
+  answer=$(adb shell cmd package query-activities --brief "$@" -a android.intent.action.VIEW | tr -d '\r')
+  printf '== %s\n%s\n' "$what" "$answer" | tee -a "$OUT/handed-listed.txt"
+  grep -qF "/" <<< "$answer" || fail "$what: Android named no app at all"
+  got=$(grep -F "$PKG/" <<< "$answer" | sed 's/^ *//' || true)
+  [ "$got" = "$want" ] || fail "$what offers MDM as: ${got:-nothing} (not: ${want:-nothing})"
+}
+offers "Kiwi's question (its address, no type)" "$PKG/$ACTIVITY" -d http://test.com/file.rar
+offers "Firefox's question (the file's type)" "$PKG/com.misterdownloadmanager.android.DownloadLink" \
+  -c android.intent.category.BROWSABLE -d http://test.example/file.rar -t application/octet-stream
+offers "a file's link, no type" "" -d http://test.example/file.rar
+offers "a file's link, tapped" "" --query-flags 65536 -c android.intent.category.BROWSABLE -d http://test.example/file.rar
+offers "a page's link, tapped" "" --query-flags 65536 -c android.intent.category.BROWSABLE -d https://test.example/
+offers "Kiwi's address, tapped as a link" "" --query-flags 65536 -c android.intent.category.BROWSABLE -d http://test.com/file.rar
+offers "a page's link, every browser" "$PKG/$ACTIVITY" --query-flags 131072 -d https://test.example/
+
+LINK=com.misterdownloadmanager.android.DownloadLink
+HAND_LOG="another app's download: asked about, with"
+handed_said() { app_log | grep -cF "$HAND_LOG $1" || true; }
+handed_says() { [ "$(handed_said "$1")" -ge "$2" ]; }
+# Nothing named `handed-` is in the list or the Download folder.
+handed_nothing_added() {
+  as_app cat "$APPDATA/downloads.json" > "$OUT/handed-list.json"
+  python3 -I -c '
+import json, sys
+sys.exit(any("handed-" in json.dumps(i) for i in json.load(open(sys.argv[1], encoding="utf-8"))["items"]))' "$OUT/handed-list.json" \
+    && ! dl_files | grep -q "/handed-"
+}
+view() { adb shell am start -a android.intent.action.VIEW "$@" > /dev/null; }
+
+echo "== a download with only its name (no type, as Kiwi and Vivaldi send one)"
+FILE="http://10.0.2.2:8090/gen/2M/handed-1.bin"
+view -n "$PKG/$ACTIVITY" -d "$FILE" --es android.intent.extra.TEXT "$FILE" \
+  --es com.android.extra.filename "$(device_arg "../handed-named.bin")" --es title handed-named.bin --es filename handed-named.bin
+wait_for 30 handed_says '["a name"]' 1 || fail "a download handed over with its name wasn't asked about"
+wait_for 20 app_on || fail "a download handed over opened MDM's browser"
+sleep 4
+shot 10-handed-name
+handed_nothing_added || fail "a download handed over started, or was added, by itself"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+
+echo "== a download with its cookies, Referer and User-Agent, on a server that wants them"
+GUARDED="http://10.0.2.2:8090/gen/2M/handed-2.bin?require_cookie=sid=handed1&require_referer=http://10.0.2.2:8090/list"
+view -n "$PKG/$LINK" -t application/octet-stream -d "$(device_arg "$GUARDED")" --es extra_filename handed-whole.bin \
+  --es extra_cookies "$(device_arg "sid=handed1; own=kept77")" --es extra_useragent "$(device_arg "Browser/1 (Android)")" \
+  --es extra_referer "http://10.0.2.2:8090/list?page=1"
+wait_for 30 handed_says '["a name", "a Referer", "a User-Agent", "cookies"]' 1 || fail "a download handed over with its request wasn't asked about"
+sleep 4
+shot 10-handed-request
+handed_nothing_added || fail "a download handed over with its request started, or was added, by itself"
+tap_sheet_start
+handed_done() { in_downloads handed-whole.bin; }
+wait_for 60 handed_done || { shot failed-handed; fail "Start download didn't download it with its cookies and Referer"; }
+sleep 2
+
+echo "== headers in an array; then parts too long, on two lines, and addresses that aren't the web's"
+view -n "$PKG/$LINK" -t application/zip -d "http://10.0.2.2:8090/gen/2M/handed-3.zip" \
+  --esa headers "$(device_arg "Cookie,sid=handed1,Referer,http://10.0.2.2:8090/list,Range,bytes=1-")"
+wait_for 30 handed_says '["a Referer", "cookies"]' 1 || fail "headers handed over in an array weren't read"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+view -n "$PKG/$LINK" -t application/zip -d "http://10.0.2.2:8090/gen/2M/handed-4.zip" \
+  --es extra_filename "$(printf 'n%.0s' $(seq 1025))" --es extra_cookies "$(printf 'c%.0s' $(seq 32769))" \
+  --es extra_useragent "$(device_arg $'Browser/1\r\nX-Other: 1')" --es extra_referer "file:///sdcard/a"
+wait_for 30 handed_says '[]' 1 || fail "parts too long or on two lines weren't left out"
+sleep 3
+shot 10-handed-parts-left-out
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+asked=$(handed_said "")
+# Android 13 and later may refuse the start itself: no filter of MDM's takes these.
+for address in "ftp://10.0.2.2/handed-5.zip" "javascript:handed" "file:///sdcard/handed-6.zip"; do
+  view -n "$PKG/$LINK" -t application/zip -d "$(device_arg "$address")" --es filename handed-5.zip || true
+done
+sleep 4
+[ "$(handed_said "")" = "$asked" ] || fail "an address that isn't the web's was taken as a download"
+# Back to an empty screen: a sheet an ftp address opened (as a shared one does) closes.
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+# No value of what was handed over is in the app's log.
+if app_log | grep -nE "kept77|Browser/1|list\?page"; then fail "what another app handed over is in the log (above)"; fi
+
+echo "== a page's link (no type, no file name) still opens in the browser"
+view -n "$PKG/$ACTIVITY" -d "http://10.0.2.2:8090/gen/1K/handed-page.html?html=1" --es title "handed"
+wait_for 30 browser_on || fail "a page's link didn't open in MDM's browser"
+[ "$(handed_said "")" = "$asked" ] || fail "a page's link was taken as a download"
+adb shell am start -n "$PKG/$ACTIVITY" > /dev/null
+wait_for 20 app_on || fail "MDM's screen didn't come back"
+sleep 2
+echo "handed over: asked about each time, started only on Start download, with its cookies and Referer; nothing of it logged"
+
 # Click'n'Load in the browser (crates/cnl, ClickNLoad.kt): a link site's page posts its links to
 # 127.0.0.1:9666; the browser hands them to MDM, no port opened. Off, nothing is taken. On (the
 # setting written into the app's list, the app stopped), the site is asked about, Allow opens Link
@@ -776,6 +884,141 @@ if grep -F "desktop window on the phone:" "$OUT/full-guard.log"; then
   fail "a desktop window was drawn on the phone (above)"
 fi
 uninstall_app full
+
+# The full edition updates itself (selfupdate.rs, SelfUpdate.kt): an older build finds a newer one
+# on a test server on this computer's 127.0.0.1 (update-steps.sh), as a person meets it. What
+# another key signed is refused; then the consent, Android's permission page (left once without
+# the permission), a download that runs, Android's own question (refused once), and the new
+# version with the list, the settings and that download kept. MDM's buttons are pressed on the
+# screen, Android's found by their words.
+echo "== the full edition updates itself"
+update_server_start "$FULL_APK"
+adb install -r "$UPDATE_DIR/older.apk"
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+printf '{"next_id":1,"items":[],"settings":{"language":"en","language_asked":true,"helpers_asked":true,"extension_never_ask":true,"show_progress":false,"cnl_on":true,"update_check":false}}' > "$OUT/.seed.json"
+adb push "$OUT/.seed.json" /data/local/tmp/mdm-seed.json > /dev/null
+rm -f "$OUT/.seed.json"
+adb shell chmod 644 /data/local/tmp/mdm-seed.json
+as_app mkdir -p files/mdm
+as_app cp /data/local/tmp/mdm-seed.json files/mdm/downloads.json
+adb shell am start -W -n "$PKG/$ACTIVITY"
+wait_for 60 first_frame_drawn || fail "the older build drew no first frame"
+sleep 8
+older=$(version_code)
+read -r newer newer_name < "$UPDATE_DIR/version"
+echo "installed: $older; on the server: $newer ($newer_name)"
+[ "$older" -lt "$newer" ] || fail "the older build isn't older ($older, $newer)"
+adb shell am start -n "$PKG/$ACTIVITY" --es "$TEST" "$(device_arg "http://10.0.2.2:8090/gen/1M/before-update.bin")"
+wait_for 60 in_downloads before-update.bin || fail "the download before the update didn't finish"
+
+# The page's main button; on a network Android calls metered, its question answered too.
+stage_file_gone_apk() { ! as_app ls files/mdm/updates | grep -q "\.apk"; }
+# Twice: after Android's question was refused, and in the new version.
+update_resumed() { [ "$(app_log | grep -c "the update is over: 1 download(s) go on")" -ge 2 ]; }
+update_go() {
+  tap_sheet_main
+  asked_or_going() { stage_is 'Metered*' || stage_is Downloading || stage_is Checking || stage_is Permission || stage_is 'Failed*'; }
+  wait_for 60 asked_or_going || fail "the update didn't start (it is at \"$(update_stage)\")"
+  if stage_is 'Metered*'; then
+    sleep 2
+    shot 20-update-metered
+    tap_sheet_main
+  fi
+}
+echo "-- signed with another key: refused before Android is asked"
+update_open stranger
+shot 20-update-offered
+tap_sheet_main
+stage_wait Consent
+shot 20-update-consent
+update_go
+stage_wait 'Failed(OtherSigner)' 180
+shot 20-update-other-signer
+[ -z "$(as_app ls files/mdm/updates | tr -d '\r' | grep -v '^state.json$' || true)" ] || fail "the refused APK is still there"
+[ "$(version_code)" = "$older" ] || fail "the build signed with another key went in"
+# Close, then the page left.
+tap_sheet_main
+sleep 1
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+
+echo "-- the newer build, with a download running"
+adb shell am start -n "$PKG/$ACTIVITY" --es "$TEST" "$(device_arg "http://10.0.2.2:8090/gen/24M/through-update.bin?rate=64K&max_conns=1")"
+sleep 5
+update_open newer
+update_go
+stage_wait Permission 180
+shot 21-update-permission
+tap_sheet_main
+wait_for 30 settings_in_front || fail "Android's page for installing unknown apps didn't open"
+sleep 2
+shot 21-update-android-permission
+# Back without it: what to do is said.
+adb shell input keyevent KEYCODE_BACK
+stage_wait NotAllowed 30
+shot 21-update-not-allowed
+tap_sheet_main
+allow_source
+shot 21-update-android-allowed
+# Back with it: the app goes on by itself (in a new process where Android ended it).
+if settings_in_front; then adb shell input keyevent KEYCODE_BACK; fi
+if ! wait_for 20 mdm_in_front; then
+  echo "Android ended the app as it was allowed: opened again"
+  adb shell am start -W -n "$PKG/$ACTIVITY"
+fi
+stage_wait Running 60
+shot 22-update-downloads-run
+# Install now, the button at the start.
+tap_sheet_main rtl
+stage_wait Installing 60
+wait_for 60 view_there Update || { shot failed-update-question; fail "Android's question didn't come"; }
+shot 22-update-android-asks
+update_log | grep -q "1 download(s) and 0 queue(s) paused for it" || fail "the running download wasn't paused for the install"
+tap_view Cancel || fail "no Cancel in Android's question"
+stage_wait 'Failed(Cancelled)' 30
+shot 22-update-cancelled
+update_log | grep -q "the update is over: 1 download(s) go on" || fail "the download didn't go on after Android's question was refused"
+# Try again: no second download of the APK, the same choice, then yes.
+tap_sheet_main
+stage_wait Running 30
+tap_sheet_main rtl
+wait_for 60 view_there Update || { shot failed-update-question; fail "Android's question didn't come again"; }
+[ "$(grep -c "GET /newer/.*\.apk" "$OUT/update-server.log" || true)" -ge 1 ] || fail "the APK never came from the test server"
+tap_view Update || fail "no Update in Android's question"
+updated() { [ "$(version_code)" = "$newer" ]; }
+wait_for 180 updated || { shot failed-update; fail "the new version didn't go in ($(version_code), not $newer)"; }
+told() { notes | grep -q "was updated to version"; }
+wait_for 30 told || fail "nothing said that the app was updated"
+notes | grep "was updated to version" | tee "$OUT/update-notice.txt"
+wait_for 30 stage_file_gone_apk || fail "the update's APK is still there after it"
+adb shell am start -W -n "$PKG/$ACTIVITY"
+said_updated() { update_log | grep -q "updated from .* to $newer_name"; }
+wait_for 60 said_updated || fail "the new version didn't say it was updated"
+sleep 1
+shot 23-updated
+wait_for 60 update_resumed || fail "the download paused for the update didn't go on in the new version"
+sleep 5
+as_app cat "$APPDATA/downloads.json" > "$OUT/update-list.json"
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = json.dumps(d["items"])
+assert "before-update.bin" in names and "through-update.bin" in names, "the list lost a download"
+assert d["settings"].get("cnl_on") is True, "a setting was lost"' "$OUT/update-list.json" || fail "the list or the settings weren't kept"
+wait_for 420 in_downloads through-update.bin || fail "the download that ran through the update didn't finish"
+size=$(adb shell stat -c %s "$(dl_files | grep -F /through-update.bin | head -n 1)" | tr -d '\r')
+[ "$size" = 25165824 ] || fail "the download that ran through the update is $size bytes, not 25165824"
+app_log > "$OUT/update-app.log"
+adb logcat -d > "$OUT/update-logcat.txt" || true
+no_crash update
+echo "update: $older to $newer_name, its list, settings and running download kept; another key's build refused"
+uninstall_app full
+adb reverse --remove "tcp:$UPDATE_PORT" || true
+update_server_stop
+adb shell rm -f "$DL/before-update.bin" "$DL/through-update.bin" || true
+
+echo "== the Play edition holds no updater"
+python3 -I "$UPDATE_LAB" no-updater "$FULL_APK" "$PLAY_APK" || fail "the Play edition isn't free of the updater (above)"
 
 echo "== the Play edition: YouTube addresses refused, however they come in"
 adb install -r "$PLAY_APK"

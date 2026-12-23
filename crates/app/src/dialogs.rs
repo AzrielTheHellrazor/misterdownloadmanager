@@ -1413,7 +1413,12 @@ fn dialog_window<T>(
         // One the user resizes can fill the screen too.
         .with_maximize_button(sizable);
     if let Some(least_win) = least_win {
-        builder = builder.with_min_inner_size(least_win);
+        let mapped = ctx.data(|d| d.get_temp::<bool>(key.with("mapped")).unwrap_or(false));
+        builder = floating(
+            builder.with_min_inner_size(least_win),
+            window_protocol(),
+            mapped,
+        );
     }
     // Every dialog carries the app icon: without one Windows draws its generic placeholder.
     builder = crate::quiet(builder.with_icon(crate::app_icon()));
@@ -1605,6 +1610,11 @@ fn dialog_window<T>(
         matches!(out, Outcome::Open),
         activate,
     );
+    // On the screen since an earlier pass: a window the user resizes may be resized from the next
+    // one on ([`floating`]).
+    if sizable && ctx.data(|d| d.get_temp::<bool>(key.with("shown")).unwrap_or(false)) {
+        ctx.data_mut(|d| d.insert_temp(key.with("mapped"), true));
+    }
     // A question takes the focus once it is shown (not while hidden for its theme), and so does
     // Download File Info on Linux (#484): asked for from the browser, it opened behind it.
     // Windows and macOS lift and focus in `keep_theme` once visible.
@@ -1640,6 +1650,67 @@ fn dialog_window<T>(
         forget_window(ctx, vid, key);
     }
     out
+}
+
+/// The protocol MDM's windows speak on Linux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+enum Protocol {
+    /// X11's, XWayland's too.
+    X11,
+    Wayland,
+}
+
+/// [`Protocol`] of this start; None elsewhere than on Linux, and on a desktop, which floats every
+/// window: GNOME takes minimize and maximize away from one that says it is a dialog (X11, where
+/// the window manager tells: `unix::csd::tiling_window_manager`), and KDE Plasma cuts off the close
+/// button of one that can be resized only once it is on the screen (Wayland).
+fn window_protocol() -> Option<Protocol> {
+    #[cfg(test)]
+    if let Some(p) = TEST_PROTOCOL.get() {
+        return Some(p);
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    return if crate::unix::on_wayland() {
+        (!crate::unix::desktop_has_taskbar()).then_some(Protocol::Wayland)
+    } else {
+        crate::unix::csd::tiling_window_manager().then_some(Protocol::X11)
+    };
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The protocol a test's dialogs are opened with.
+    static TEST_PROTOCOL: std::cell::Cell<Option<Protocol>> = const { std::cell::Cell::new(None) };
+}
+
+/// The builder of a dialog the user resizes, so that a tiling window manager floats it as it does
+/// the fixed ones (#3615, #3341). Hyprland, sway, i3 and their kind float a window whose size is
+/// fixed by themselves, and tile any other that doesn't say what it is; they decide once, when
+/// the window first comes on the screen.
+///
+/// - X11: the window says it is a dialog (EWMH's type). Not the main window's transient: a
+///   desktop brings the parent forward with its dialog, and a browser's download would bring the
+///   main window up.
+/// - Wayland, where a dialog can only be told by its parent (the same objection, and winit has
+///   none): it opens at a fixed size, and can be resized once it is on the screen (`mapped`).
+fn floating(
+    builder: egui::ViewportBuilder,
+    protocol: Option<Protocol>,
+    mapped: bool,
+) -> egui::ViewportBuilder {
+    match protocol {
+        None => builder,
+        Some(Protocol::X11) => builder.with_window_type(egui::X11WindowType::Dialog),
+        // winit kept the fixed size as the least and the largest: both are given again.
+        Some(Protocol::Wayland) if mapped => builder.with_max_inner_size(egui::Vec2::INFINITY),
+        Some(Protocol::Wayland) => egui::ViewportBuilder {
+            min_inner_size: None,
+            ..builder.with_resizable(false)
+        },
+    }
 }
 
 /// The least size of a window the user resizes (title bar included, `caption_h`) whose layout's
@@ -1679,6 +1750,7 @@ fn forget_window(ctx: &egui::Context, vid: ViewportId, key: egui::Id) {
         d.remove::<[f32; 2]>(key.with("start-size"));
         d.remove::<[f32; 2]>(key.with("size-now"));
         d.remove::<[f32; 2]>(key.with("least-was"));
+        d.remove::<bool>(key.with("mapped"));
         d.remove::<bool>(key.with("of-main"));
         d.remove::<u32>(key.with("of-main-tries"));
     });
@@ -8061,33 +8133,7 @@ fn show_in_folder_now(path: &Path) {
         return;
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        if !path.exists() {
-            if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
-                crate::launch::open(dir);
-            }
-            return;
-        }
-        // Another file manager set up to open folders (#446): Explorer's `/select` would start
-        // Explorer anyway. The folder goes to the system, which runs that one; it can't be told
-        // which file to select in a way every file manager reads.
-        if let Some(opener) = crate::win32::folder_opener() {
-            tracing::info!("show in folder: folders open with {opener}");
-            if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
-                crate::launch::open(dir);
-                return;
-            }
-        }
-        // Explorer reads `/select,"C:\a b\c.mp4"` — quoted after the comma. Rust's own quoting
-        // would wrap the whole argument ("/select,C:\a b\c.mp4"), which Explorer doesn't
-        // understand: it opened its default folder for any path with a space (user report
-        // 2026-10-29, a user folder with a space in its name). Windows paths can't contain a
-        // quote.
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn();
-    }
+    crate::launch::folders::show_file(path, &crate::launch::folders::Windows);
     #[cfg(unix)]
     crate::unix::show_in_folder(path);
 }
@@ -8483,17 +8529,20 @@ pub struct QueuePick {
 #[derive(Clone, Default)]
 pub struct QueueChoices {
     names: Vec<String>,
+    marks: Vec<crate::queue::QueueMark>,
     icons: Vec<winui::ItemIcon>,
 }
 
 impl QueueChoices {
     /// The queues: each one's name, and whether it is a synchronization queue.
     pub fn new(queues: Vec<(String, bool)>) -> Self {
-        let icons = queues
+        let marks = crate::queue::marks(queues.iter().map(|(_, sync)| *sync));
+        let icons = marks
             .iter()
-            .map(|(_, sync)| winui::ItemIcon::Shell(crate::scheduler::queue_icon(*sync)))
+            .map(|m| winui::ItemIcon::Shell(crate::chrome::IconKey::Queue(*m)))
             .collect();
         QueueChoices {
+            marks,
             names: queues.into_iter().map(|(name, _)| name).collect(),
             icons,
         }
@@ -8523,13 +8572,19 @@ impl QueueChoices {
 }
 
 impl QueuePick {
-    /// The queues: each one's name, and whether it is a synchronization queue.
-    pub fn new(queues: Vec<(String, bool)>) -> Self {
+    /// `queues` to choose from, `chosen` offered first.
+    pub fn new(queues: QueueChoices, chosen: usize) -> Self {
         QueuePick {
-            queues: QueueChoices::new(queues),
-            chosen: 0,
+            queues,
+            chosen,
             start: false,
         }
+    }
+
+    /// The queue on offer now (the tests read it).
+    #[cfg(test)]
+    pub fn chosen(&self) -> usize {
+        self.chosen
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<(usize, bool)> {
@@ -8597,9 +8652,9 @@ impl QueuePick {
 
     /// [`QueuePick::show`] on a phone: phonekit's sheet.
     fn phone(&mut self, ctx: &egui::Context) -> Outcome<(usize, bool)> {
-        use crate::app::phone::Ico;
         use crate::phonekit::{self as kit, Row, Trailing};
         let names = self.queues.names.clone();
+        let marks = self.queues.marks.clone();
         let (chosen, start) = (self.chosen, self.start);
         let mut pick = None;
         let mut flip = false;
@@ -8615,8 +8670,9 @@ impl QueuePick {
                 );
                 for (k, name) in names.iter().enumerate() {
                     let shown = crate::i18n::t(name);
+                    let (uri, bytes) = crate::icons::queue_svg(marks[k]);
                     let r = Row::new(shown)
-                        .icon(Ico::Queues)
+                        .picture(uri, bytes)
                         .trailing(Trailing::Radio(k == chosen));
                     if kit::row(ui, egui::Id::unique(("phone-queue-pick-row", k)), &r).clicked() {
                         pick = Some(k);
@@ -11042,14 +11098,19 @@ mod tests {
         );
     }
 
-    /// #2008: Download later's queue list shows each queue's icon, the Scheduler's: the linked
-    /// folder for a synchronization queue.
+    /// #2008, #3611: Download later's queue list shows each queue's own icon, the one it has in
+    /// the list, the Categories pane and the Scheduler.
     #[test]
-    fn each_queue_in_the_pick_has_the_schedulers_icon() {
-        let q = QueuePick::new(vec![("Main".into(), false), ("Sync".into(), true)]);
-        assert_eq!(q.queues.names, ["Main", "Sync"]);
-        let silk = |name| winui::ItemIcon::Shell(crate::chrome::IconKey::Silk(name));
-        assert!(q.queues.icons == [silk("folder"), silk("folder_link")]);
+    fn each_queue_in_the_pick_has_its_own_icon() {
+        use crate::queue::QueueMark::{Main, Own, Sync};
+        let q = QueueChoices::new(vec![
+            ("Main".into(), false),
+            ("Sync".into(), true),
+            ("Tonight".into(), false),
+        ]);
+        assert_eq!(q.names, ["Main", "Sync", "Tonight"]);
+        let icon = |m| winui::ItemIcon::Shell(crate::chrome::IconKey::Queue(m));
+        assert!(q.icons == [icon(Main), icon(Sync), icon(Own(0))]);
     }
 
     /// #1741: the first Download File Info is the window it always was; the others are
@@ -11225,6 +11286,93 @@ mod tests {
         assert!(!pass(true), "again, first its theme");
         assert!(pass(true), "and then it is shown");
         assert!(!pass(true));
+    }
+
+    /// #3615, #3341: a dialog the user resizes says it is one (X11), or opens at a fixed size and
+    /// is resized once it is on the screen (Wayland), so that tiling window managers float it. The
+    /// next opening starts over, also when the last one ended without a closing pass.
+    #[test]
+    fn a_dialog_the_user_resizes_floats_on_tiling_window_managers() {
+        egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+            let input = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                viewports: std::iter::once((viewport.ids.this, egui::ViewportInfo::default()))
+                    .collect(),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))),
+                ..Default::default()
+            };
+            let mut ui_cb = viewport.viewport_ui_cb;
+            let mut out = ctx.run_ui(input, |ui| ui_cb(ui));
+            out.textures_delta.clear();
+        });
+        // A test-only title, kept out of the catalog (extract.py reads literal titles).
+        let title = String::from("test window 3615");
+        let title = title.as_str();
+        let id = "test-3615";
+        // A pass with the dialog (or not): its window as built then.
+        let pass = |ctx: &egui::Context, open: bool| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if open {
+                    let _ = sizable_window(
+                        ui.ctx(),
+                        id,
+                        title,
+                        [200.0, 100.0],
+                        [300.0, 200.0],
+                        false,
+                        egui::Color32::LIGHT_GRAY,
+                        |_, _, _| Outcome::<()>::Open,
+                    );
+                }
+            });
+            out.textures_delta.clear();
+            out.viewport_output
+                .remove(&ViewportId::from_hash_of(id))
+                .map(|o| o.builder)
+        };
+        let new_context = || {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            ctx
+        };
+
+        TEST_PROTOCOL.set(Some(Protocol::X11));
+        let ctx = new_context();
+        for n in 1..=4 {
+            let b = pass(&ctx, true).unwrap();
+            assert_eq!(b.window_type, Some(egui::X11WindowType::Dialog), "pass {n}");
+            assert_eq!(b.resizable, Some(true), "pass {n}");
+            assert_eq!(b.min_inner_size, Some(vec2(200.0, 100.0)), "pass {n}");
+        }
+
+        TEST_PROTOCOL.set(Some(Protocol::Wayland));
+        let ctx = new_context();
+        for opening in 1..=2 {
+            for n in 1..=5 {
+                let b = pass(&ctx, true).unwrap();
+                // Painted in the first pass, told to show in the second.
+                let mapped = n > 2;
+                let what = format!("opening {opening}, pass {n}");
+                assert_eq!(b.resizable, Some(mapped), "{what}");
+                assert_eq!(
+                    b.min_inner_size,
+                    mapped.then_some(vec2(200.0, 100.0)),
+                    "{what}"
+                );
+                assert_eq!(
+                    b.max_inner_size,
+                    mapped.then_some(egui::Vec2::INFINITY),
+                    "{what}"
+                );
+            }
+            // Gone without a closing pass.
+            assert!(pass(&ctx, false).is_none());
+        }
+
+        // Windows and macOS: as it was.
+        TEST_PROTOCOL.set(None);
+        let b = pass(&new_context(), true).unwrap();
+        assert_eq!((b.window_type, b.resizable), (None, Some(true)));
     }
 
     /// #394: the question's answers: Enter ("Yes", the default) cancels the waiting ones too,

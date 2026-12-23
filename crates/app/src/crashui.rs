@@ -110,7 +110,7 @@ pub fn monitor_main(m: MonitorArgs) -> eframe::Result {
     // MDM's other windows that come up by themselves do (#1773); the dump is written already.
     if settings.hold_popups {
         let mut told = false;
-        while let Some(why) = crate::hold::system() {
+        while let Some(why) = crate::hold::system_waited() {
             if !told {
                 told = true;
                 tracing::info!("crash monitor: the report waits: {} is on", why.says());
@@ -134,7 +134,7 @@ pub fn monitor_main(m: MonitorArgs) -> eframe::Result {
             .with_inner_size([CLIENT[0] * zoom, CLIENT[1] * zoom])
             .with_resizable(false)
             .with_maximize_button(false)
-            .with_icon(crate::app_icon()),
+            .with_icon(crate::main_icon()),
     );
     let builder = if crate::offscreen() {
         // Where the main window goes too: on a runner's screen (MDM_OFFSCREEN_AT), whose software
@@ -269,7 +269,6 @@ struct ReportWindow {
     refused: bool,
     /// Something to tell under the report (copied, sent…).
     told: Option<String>,
-    icon: Option<egui::TextureHandle>,
     /// Windows' caption follows the window's theme (set once the window exists).
     caption_set: bool,
     /// DWM gave the caption its light or dark (once: asked every second, it caught the window's
@@ -296,7 +295,6 @@ impl ReportWindow {
             what: String::new(),
             attach: false,
             told: None,
-            icon: None,
             caption_set: false,
             #[cfg(windows)]
             caption_dwm: false,
@@ -441,9 +439,10 @@ fn prepare(job: &Job, shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
 
 /// A freeze while OpenGL drew, its window thread stuck inside OpenGL's driver (#847), or a crash
 /// while OpenGL drew, its crashed thread inside OpenGL's driver (#1659), and the same two while
-/// Direct3D 12 drew on a graphics card (#847, #3292): remembered, so the app's next start draws
-/// another way (renderer.rs; Windows only). Read from the stack's modules, which need no symbols.
-/// Whether it was remembered.
+/// Direct3D 12 drew on a graphics card (#847, #3345, #3292): remembered, so the app's next start
+/// draws another way (renderer.rs; Windows only). Read from the stack's modules, which need no
+/// symbols, except a wait of wgpu's for the card ([`crate::renderer::d3d_wait_frame`]), known by
+/// its function's name once the symbols are there. Whether it was remembered.
 fn note_gl_failure(made: &Made) -> bool {
     // Off-screen test copies: the app's own stall (MDM_TEST_GL_STALL=1) or, in a debug build,
     // crash (MDM_TEST_GL_CRASH=1) stands for a driver's.
@@ -464,9 +463,9 @@ fn note_gl_failure(made: &Made) -> bool {
             crate::renderer::remember_gl_crashed(&module, llvmpipe)
         }
         // The same for Direct3D 12 on a graphics card: OpenGL draws from the next start.
-        None => match d3d_failure(made) {
-            Some(DriverFailure::Froze(module, seconds)) => {
-                crate::renderer::remember_d3d_froze(&module, seconds)
+        None => match d3d_failure(made, crate::renderer::software_card_testing()) {
+            Some(DriverFailure::Froze(place, seconds)) => {
+                crate::renderer::remember_d3d_froze(&place, seconds)
             }
             Some(DriverFailure::Crashed(module)) => crate::renderer::remember_d3d_crashed(&module),
             None => return false,
@@ -475,20 +474,29 @@ fn note_gl_failure(made: &Made) -> bool {
     true
 }
 
-/// A freeze or a crash while Direct3D 12 drew on a graphics card (not WARP, `[software]`): the
-/// window thread stuck inside Direct3D 12's driver (renderer.rs `d3d_driver_frame`, #847), or the
-/// crashed thread inside the card maker's driver (`d3d_crash_frame`, #3292).
-fn d3d_failure(made: &Made) -> Option<DriverFailure> {
+/// A freeze or a crash while Direct3D 12 drew on a graphics card (not WARP, `[software]`; a test
+/// copy's `software_card` counts as one): the window thread stuck inside Direct3D 12's driver
+/// (renderer.rs `d3d_driver_frame`, #847) or in wgpu's own wait for the card (`d3d_wait_frame`,
+/// #3345), or the crashed thread inside the card maker's driver (`d3d_crash_frame`, #3292).
+fn d3d_failure(made: &Made, software_card: bool) -> Option<DriverFailure> {
     let on_card = made.notes.session.as_ref().is_some_and(|s| {
-        s.renderer.starts_with("Direct3D 12") && !s.renderer.contains("[software]")
+        s.renderer.starts_with("Direct3D 12")
+            && (software_card || !s.renderer.contains("[software]"))
     });
     if !on_card {
         return None;
     }
     if let Some(thread) = made.frozen_window_thread() {
-        let module = crate::renderer::d3d_driver_frame(modules(thread))?;
+        let place = crate::renderer::d3d_driver_frame(modules(thread)).or_else(|| {
+            crate::renderer::d3d_wait_frame(
+                thread
+                    .frames
+                    .iter()
+                    .map(|f| (f.module.as_deref(), f.function.as_deref())),
+            )
+        })?;
         let seconds = made.notes.freeze.as_ref().map_or(0, |f| f.seconds);
-        return Some(DriverFailure::Froze(module, seconds));
+        return Some(DriverFailure::Froze(place, seconds));
     }
     crate::renderer::d3d_crash_frame(modules(made.crashed_thread()?)).map(DriverFailure::Crashed)
 }
@@ -501,7 +509,7 @@ fn modules(t: &mdm_crash::analyze::Thread) -> Vec<Option<&str>> {
 /// What a report says about the graphics driver ([`note_gl_failure`]).
 #[derive(Debug, PartialEq, Eq)]
 enum DriverFailure {
-    /// The window froze inside this module, for this many seconds.
+    /// The window froze inside this module (or wait), for this many seconds.
     Froze(String, u64),
     /// MDM crashed inside this module.
     Crashed(String),
@@ -572,6 +580,8 @@ impl eframe::App for ReportWindow {
                 crate::theme::dark_surface(),
             );
         }
+        #[cfg(windows)]
+        crate::win32::keep_window_icons(crate::i18n::t("Mister Download Manager crash report"));
         while let Ok(e) = self.events.try_recv() {
             if matches!(e, Event::Recovered) {
                 self.recovered = true;
@@ -674,17 +684,7 @@ impl ReportWindow {
         }
 
         // The app's icon and the heading.
-        let icon = self.icon.get_or_insert_with(|| {
-            let i = crate::app_picture();
-            let img = egui::ColorImage::from_rgba_unmultiplied(
-                [i.width as usize, i.height as usize],
-                &i.rgba,
-            );
-            ui.ctx()
-                .load_texture("crash-icon", img, egui::TextureOptions::LINEAR)
-        });
-        egui::Image::new((icon.id(), egui::vec2(32.0, 32.0)))
-            .paint_at(ui, r(o, 16.0, 16.0, 32.0, 32.0));
+        crate::logo::paint(ui, r(o, 16.0, 16.0, 32.0, 32.0));
         winui::text_font(
             &p,
             winui::tahoma_bold(),
@@ -1090,6 +1090,8 @@ impl ReportWindow {
                 std::thread::sleep(Duration::from_millis(500));
             }
             if let Ok(exe) = std::env::current_exe() {
+                // An update may have replaced it meanwhile.
+                let exe = mdm_tools::update::program_place(exe);
                 let _ = std::process::Command::new(exe).spawn();
             }
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1313,14 +1315,51 @@ mod tests {
         ];
         let froze = report(Kind::Freeze, card, &stack);
         assert_eq!(
-            d3d_failure(&froze),
+            d3d_failure(&froze, false),
             Some(DriverFailure::Froze("D3D12Core.dll".to_owned(), 9))
         );
         let warp = "Direct3D 12 on Microsoft Basic Render Driver (driver 10.0.26100.1) [software]";
-        assert_eq!(d3d_failure(&report(Kind::Freeze, warp, &stack)), None);
-        assert_eq!(d3d_failure(&report(Kind::Freeze, NVIDIA_GL, &stack)), None);
+        assert_eq!(
+            d3d_failure(&report(Kind::Freeze, warp, &stack), false),
+            None
+        );
+        assert_eq!(
+            d3d_failure(&report(Kind::Freeze, NVIDIA_GL, &stack), false),
+            None
+        );
         let own = report(Kind::Freeze, card, &["ntdll.dll", mdm, "D3D12.dll"]);
-        assert_eq!(d3d_failure(&own), None);
+        assert_eq!(d3d_failure(&own, false), None);
+    }
+
+    /// #3345: a freeze in wgpu's own wait for the card counts once the report has its function's
+    /// name (the release's symbols); without names, on WARP or in an OpenGL session it doesn't.
+    #[test]
+    fn a_freeze_in_wgpus_wait_for_the_card_is_noted() {
+        let mdm = "misterdownloadmanager.exe";
+        let card = "Direct3D 12 on NVIDIA GeForce GTX 1650 (driver 31.0.15.5222)";
+        let warp = "Direct3D 12 on Microsoft Basic Render Driver (driver 10.0.26100.1) [software]";
+        let froze = |renderer: &str, function: Option<&str>| {
+            let mut r = report(
+                Kind::Freeze,
+                renderer,
+                &["ntdll.dll", "KERNELBASE.dll", mdm],
+            );
+            let frames = &mut r.analysis.as_mut().unwrap().threads[0].frames;
+            frames[2].function = function.map(str::to_owned);
+            r
+        };
+        let wait = Some("wgpu_hal::dynamic::device::impl$0::wait<wgpu_hal::dx12::Device>()");
+        let noted = Some(DriverFailure::Froze(
+            "wgpu's wait for the graphics card".into(),
+            9,
+        ));
+        assert_eq!(d3d_failure(&froze(card, wait), false), noted);
+        assert_eq!(d3d_failure(&froze(card, None), false), None);
+        assert_eq!(d3d_failure(&froze(warp, wait), false), None);
+        assert_eq!(d3d_failure(&froze(warp, wait), true), noted);
+        assert_eq!(d3d_failure(&froze(NVIDIA_GL, wait), false), None);
+        let own = Some("std::thread::functions::sleep()");
+        assert_eq!(d3d_failure(&froze(card, own), false), None);
     }
 
     /// #3292: a crash inside the card maker's Direct3D 12 driver counts when the session drew
@@ -1332,8 +1371,9 @@ mod tests {
         let card = "Direct3D 12 on NVIDIA GeForce MX250 (driver 32.0.15.8266)";
         let warp = "Direct3D 12 on Microsoft Basic Render Driver (driver 10.0.26100.1) [software]";
         let stack = ["nvwgf2umx.dll", "D3D12Core.dll", "dxgi.dll", mdm];
-        let noted =
-            |kind, renderer: &str, stack: &[&str]| d3d_failure(&report(kind, renderer, stack));
+        let noted = |kind, renderer: &str, stack: &[&str]| {
+            d3d_failure(&report(kind, renderer, stack), false)
+        };
         assert_eq!(
             noted(Kind::Crash, card, &stack),
             Some(DriverFailure::Crashed("nvwgf2umx.dll".into()))
